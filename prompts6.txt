@@ -1,0 +1,7 @@
+# 병렬 테스트용 6장 (한글/영문 혼합 → UTF-8 출력도 검증)
+a yellow rubber duck on a bathtub edge, studio photo
+미니멀한 흰색 도자기 머그컵, 부드러운 그림자
+a vintage red telephone booth in the rain, cinematic
+숲속 이끼 낀 바위 위의 작은 버섯, 매크로 사진
+a paper airplane made of newspaper, white background
+네온 사인이 켜진 일본 골목 야경, 비 오는 밤

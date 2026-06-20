@@ -1,0 +1,31 @@
+# 절대 올리면 안 되는 것 (계정 탈취 위험)
+chrome-profile/
+auth.json
+*.token
+.env
+
+# 가상환경 / 캐시
+.venv/
+__pycache__/
+*.pyc
+
+# OMC 플러그인 상태
+.omc/
+
+# 진단/디버그 산출물 (스크린샷에 계정명·대화기록 노출)
+debug/
+
+# 서드파티 레퍼런스(타인 MIT 코드)
+ref_imagegen.py
+
+# 진단 스크립트 (로컬 전용)
+diag_model.py
+diag_effort.py
+diag_submenu.py
+debug_gen.py
+
+# 생성된 이미지 / 출력 폴더
+*.png
+out/
+out_codex/
+out_par/
