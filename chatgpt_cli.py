@@ -12,6 +12,7 @@ chatgpt_cli — ChatGPT 웹 세션을 CLI로 몰아 이미지 생성.
 """
 import argparse
 import base64
+import os
 import random
 import sys
 import time
@@ -31,6 +32,13 @@ for _s in (sys.stdout, sys.stderr):
 
 CHATGPT_URL = "https://chatgpt.com/"
 PROFILE_DIR = str(Path(__file__).parent / "chrome-profile")
+
+# 생성 이미지 기본 저장 위치(코드 repo와 분리). 환경변수로 덮어쓰기 가능.
+IMAGE_DIR = Path(os.environ.get("CHATGPT_IMAGE_DIR", r"C:\dev\chatgpt-images"))
+
+
+def _ts():
+    return time.strftime("%Y%m%d-%H%M%S")
 
 # 셀렉터는 ChatGPT UI가 바뀌면 깨질 수 있다. 그때는 여기만 고치면 됨.
 SEL_INPUT = "#prompt-textarea"
@@ -216,11 +224,13 @@ def _generate_one(page, prompt: str, raw: bool, timeout_s: int, effort: str | No
 
 
 def cmd_gen(args):
-    out = Path(args.out)
+    out = Path(args.out) if args.out else IMAGE_DIR / f"gen-{_ts()}.{args.format}"
+    out.parent.mkdir(parents=True, exist_ok=True)
     if args.backend == "codex":
         data = codex_backend.generate_image(
             args.prompt, size=args.size, output_format=args.format,
-            effort=EFFORT_MAP.get(args.effort, "high"), timeout=args.timeout)
+            effort=EFFORT_MAP.get(args.effort, "high"), quality=args.quality,
+            timeout=args.timeout)
         out.write_bytes(data)
         print("[OK]", out, f"({len(data)} bytes) [codex]")
         return
@@ -243,9 +253,9 @@ def cmd_batch(args):
         for ln in Path(args.file).read_text(encoding="utf-8").splitlines()
         if ln.strip() and not ln.startswith("#")
     ]
-    outdir = Path(args.dir)
+    outdir = Path(args.dir) if args.dir else IMAGE_DIR / f"batch-{_ts()}"
     outdir.mkdir(parents=True, exist_ok=True)
-    print(f"[i] {len(prompts)}개 프롬프트 (backend={args.backend})")
+    print(f"[i] {len(prompts)}개 프롬프트 (backend={args.backend}) → {outdir}")
 
     if args.backend == "codex":
         eff = EFFORT_MAP.get(args.effort, "high")
@@ -253,7 +263,7 @@ def cmd_batch(args):
         def _gen_one(idx, prompt):
             data = codex_backend.generate_image(
                 prompt, size=args.size, output_format=args.format,
-                effort=eff, timeout=args.timeout)
+                effort=eff, quality=args.quality, timeout=args.timeout)
             fp = outdir / f"{idx:03d}.{args.format}"
             fp.write_bytes(data)
             return idx, fp, len(data), prompt
@@ -314,11 +324,13 @@ def main():
 
     g = sub.add_parser("gen", help="단일 이미지 생성")
     g.add_argument("prompt")
-    g.add_argument("-o", "--out", default="out.png")
+    g.add_argument("-o", "--out", default=None, help="저장 경로(기본: 이미지폴더/gen-<시각>.png)")
     g.add_argument("--backend", choices=["codex", "web"], default="codex",
                    help="codex=OAuth 토큰(브라우저X, 기본) / web=브라우저 자동화")
     g.add_argument("--size", default="auto", help="codex: 이미지 크기(예 1024x1024, auto)")
     g.add_argument("--format", default="png", choices=["png", "jpeg", "webp"], help="codex 출력 포맷")
+    g.add_argument("--quality", default="high", choices=["auto", "low", "medium", "high"],
+                   help="codex: 이미지 화질(기본=high 최고급)")
     g.add_argument("--raw", action="store_true", help="(web) 프롬프트 그대로 전송")
     g.add_argument("--headless", action="store_true", help="(web) 완전 headless(Cloudflare 막힘, 비권장)")
     g.add_argument("--hidden", action="store_true", help="(web) 창을 화면 밖으로(안 보임+통과)")
@@ -328,11 +340,13 @@ def main():
 
     b = sub.add_parser("batch", help="파일에서 여러 프롬프트 일괄")
     b.add_argument("file")
-    b.add_argument("-d", "--dir", default="out")
+    b.add_argument("-d", "--dir", default=None, help="저장 폴더(기본: 이미지폴더/batch-<시각>/)")
     b.add_argument("--backend", choices=["codex", "web"], default="codex",
                    help="codex=OAuth 토큰(브라우저X, 기본) / web=브라우저 자동화")
     b.add_argument("--size", default="auto", help="codex: 이미지 크기(예 1024x1024, auto)")
     b.add_argument("--format", default="png", choices=["png", "jpeg", "webp"], help="codex 출력 포맷")
+    b.add_argument("--quality", default="high", choices=["auto", "low", "medium", "high"],
+                   help="codex: 이미지 화질(기본=high 최고급)")
     b.add_argument("--raw", action="store_true", help="(web) 프롬프트 그대로 전송")
     b.add_argument("--headless", action="store_true", help="(web) 완전 headless(비권장)")
     b.add_argument("--hidden", action="store_true", help="(web) 창을 화면 밖으로(안 보임+통과)")

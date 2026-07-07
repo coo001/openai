@@ -13,6 +13,7 @@ import base64
 import json
 import os
 import re
+import sys
 import time
 import uuid
 import urllib.request
@@ -87,18 +88,22 @@ def _headers(token, account_id, version):
     return h
 
 
-def _payload(prompt, size, output_format, model, effort):
+def _payload(prompt, size, output_format, model, effort, quality):
     user_text = (
         "Use the image_generation tool to render the following. "
         f"Request: {prompt}. Output format: {output_format}."
     )
     if size and size != "auto":
         user_text += f" Size: {size}."
+    if quality and quality != "auto":
+        user_text += f" Image quality: {quality}."
     user_text += " Do not include explanatory text — produce only the image."
 
     image_tool = {"type": "image_generation", "output_format": output_format}
     if size and size != "auto":
         image_tool["size"] = size
+    if quality and quality != "auto":
+        image_tool["quality"] = quality
 
     return {
         "model": model,
@@ -196,6 +201,7 @@ def _stream(headers, body, deadline, stall):
 
 def _post_for_image(headers, payload, deadline, stall):
     image_b64 = None
+    item_meta = {}
     seen = {}
     fail = None
     try:
@@ -217,6 +223,7 @@ def _post_for_image(headers, payload, deadline, stall):
                 if (isinstance(item, dict) and item.get("type") == "image_generation_call"
                         and isinstance(item.get("result"), str)):
                     image_b64 = item["result"]
+                    item_meta = {k: v for k, v in item.items() if k != "result"}
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", errors="ignore")
         raise CodexError(f"HTTP {e.code}: {body[:600]}", status=e.code)
@@ -228,11 +235,11 @@ def _post_for_image(headers, payload, deadline, stall):
         if fail:
             raise CodexError(f"백엔드 생성 실패: {fail} (events: {evs})")
         raise CodexError(f"이미지 미반환 (events: {evs})")
-    return base64.b64decode(image_b64, validate=True)
+    return base64.b64decode(image_b64, validate=True), item_meta
 
 
 def generate_image(prompt, size="auto", output_format="png", model=DEFAULT_MODEL,
-                   effort="high", timeout=DEFAULT_TIMEOUT, stall=DEFAULT_STALL):
+                   effort="high", quality="high", timeout=DEFAULT_TIMEOUT, stall=DEFAULT_STALL):
     """프롬프트 → 이미지 bytes. 실패 시 CodexError."""
     auth = _load_auth()
     access, account_id, refresh = _extract_token(auth)
@@ -241,11 +248,14 @@ def generate_image(prompt, size="auto", output_format="png", model=DEFAULT_MODEL
             "~/.codex/auth.json에 ChatGPT OAuth access_token 없음. `codex login` 필요."
         )
     version = _version()
-    payload = _payload(prompt, size, output_format, model, effort)
+    payload = _payload(prompt, size, output_format, model, effort, quality)
     deadline = time.monotonic() + timeout
 
+    def _call(tok):
+        return _post_for_image(_headers(tok, account_id, version), payload, deadline, stall)
+
     try:
-        return _post_for_image(_headers(access, account_id, version), payload, deadline, stall)
+        data, meta = _call(access)
     except CodexError as e:
         if e.status in (401, 403) and refresh:
             refreshed = _refresh_token(refresh)
@@ -255,8 +265,16 @@ def generate_image(prompt, size="auto", output_format="png", model=DEFAULT_MODEL
                     _persist(auth, refreshed)
                 except Exception:
                     pass
-                return _post_for_image(_headers(new, account_id, version), payload, deadline, stall)
-        raise
+                data, meta = _call(new)
+            else:
+                raise
+        else:
+            raise
+
+    if meta.get("quality") or meta.get("size"):
+        print(f"[codex] applied quality={meta.get('quality')} size={meta.get('size')}",
+              file=sys.stderr)
+    return data
 
 
 if __name__ == "__main__":
