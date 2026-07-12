@@ -88,7 +88,7 @@ def _headers(token, account_id, version):
     return h
 
 
-def _payload(prompt, size, output_format, model, effort, quality):
+def _payload(prompt, size, output_format, model, effort, quality, image_model=None):
     user_text = (
         "Use the image_generation tool to render the following. "
         f"Request: {prompt}. Output format: {output_format}."
@@ -104,6 +104,10 @@ def _payload(prompt, size, output_format, model, effort, quality):
         image_tool["size"] = size
     if quality and quality != "auto":
         image_tool["quality"] = quality
+    # 이미지 모델 명시 지정(예: gpt-image-2). None이면 서버 기본값을 그대로 사용
+    # (관측상 서버 기본은 gpt-image-2-codex).
+    if image_model:
+        image_tool["model"] = image_model
 
     return {
         "model": model,
@@ -239,8 +243,13 @@ def _post_for_image(headers, payload, deadline, stall):
 
 
 def generate_image(prompt, size="auto", output_format="png", model=DEFAULT_MODEL,
-                   effort="high", quality="high", timeout=DEFAULT_TIMEOUT, stall=DEFAULT_STALL):
-    """프롬프트 → 이미지 bytes. 실패 시 CodexError."""
+                   effort="high", quality="high", timeout=DEFAULT_TIMEOUT, stall=DEFAULT_STALL,
+                   image_model=None):
+    """프롬프트 → 이미지 bytes. 실패 시 CodexError.
+
+    image_model: image_generation 툴에 쓸 이미지 모델을 명시 지정(예: 'gpt-image-2').
+                 None이면 서버 기본값(관측상 gpt-image-2-codex)을 사용.
+    """
     auth = _load_auth()
     access, account_id, refresh = _extract_token(auth)
     if not access:
@@ -248,7 +257,7 @@ def generate_image(prompt, size="auto", output_format="png", model=DEFAULT_MODEL
             "~/.codex/auth.json에 ChatGPT OAuth access_token 없음. `codex login` 필요."
         )
     version = _version()
-    payload = _payload(prompt, size, output_format, model, effort, quality)
+    payload = _payload(prompt, size, output_format, model, effort, quality, image_model)
     deadline = time.monotonic() + timeout
 
     def _call(tok):

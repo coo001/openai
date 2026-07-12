@@ -4,6 +4,7 @@
 사용: python add_logo.py <input.png> <output.png> [title=필로우맨] [subtitle=THE PILLOWMAN]
       subtitle에 '-' 주면 부제 생략.
 """
+import os
 import sys
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
@@ -12,7 +13,28 @@ out = sys.argv[2]
 title = sys.argv[3] if len(sys.argv) > 3 else "필로우맨"
 subtitle = sys.argv[4] if len(sys.argv) > 4 else "THE PILLOWMAN"
 
-FONT = "C:/Windows/Fonts/malgunbd.ttf"
+
+def _resolve_font():
+    """한글 굵은 폰트를 OS별로 찾는다. PILLOW_LOGO_FONT로 강제 지정 가능."""
+    candidates = [
+        os.environ.get("PILLOW_LOGO_FONT"),
+        # macOS
+        "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+        "/System/Library/Fonts/Supplemental/AppleGothic.ttf",
+        # Windows (맑은 고딕 Bold)
+        "C:/Windows/Fonts/malgunbd.ttf",
+        # Linux (나눔고딕)
+        "/usr/share/fonts/truetype/nanum/NanumGothicBold.ttf",
+    ]
+    for path in candidates:
+        if path and os.path.exists(path):
+            return path
+    raise SystemExit(
+        "한글 폰트를 찾지 못했습니다. PILLOW_LOGO_FONT 환경변수로 .ttf/.ttc 경로를 지정하세요."
+    )
+
+
+FONT = _resolve_font()
 CHALK = (242, 239, 233, 255)       # 분필 화이트
 CHALK_SUB = (208, 202, 196, 235)
 

@@ -10,6 +10,8 @@ chatgpt_cli — ChatGPT 웹 세션을 CLI로 몰아 이미지 생성.
   python chatgpt_cli.py gen "수채화 고양이" -o cat.png
   python chatgpt_cli.py batch prompts.txt -d out    # 한 줄당 1프롬프트, 랜덤 딜레이
 """
+from __future__ import annotations  # PEP 604(str | None) 어노테이션을 Python 3.9에서도 허용
+
 import argparse
 import base64
 import os
@@ -18,7 +20,19 @@ import sys
 import time
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright, Error as PWError, TimeoutError as PWTimeout
+# playwright는 web 백엔드에서만 필요. codex 백엔드(기본)는 stdlib만 쓰므로
+# playwright 미설치 환경에서도 돌아가도록 import를 소프트하게 처리한다.
+try:
+    from playwright.sync_api import sync_playwright, Error as PWError, TimeoutError as PWTimeout
+except ImportError:
+    PWError = PWTimeout = Exception
+
+    def sync_playwright(*_a, **_k):
+        raise SystemExit(
+            "web 백엔드에는 playwright가 필요합니다:\n"
+            "  pip install playwright && python -m playwright install chromium\n"
+            "(codex 백엔드는 '--backend codex'로 playwright 없이 동작합니다)"
+        )
 
 import codex_backend
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -34,7 +48,10 @@ CHATGPT_URL = "https://chatgpt.com/"
 PROFILE_DIR = str(Path(__file__).parent / "chrome-profile")
 
 # 생성 이미지 기본 저장 위치(코드 repo와 분리). 환경변수로 덮어쓰기 가능.
-IMAGE_DIR = Path(os.environ.get("CHATGPT_IMAGE_DIR", r"C:\dev\chatgpt-images"))
+# 기본값은 OS별 홈 아래(~/chatgpt-images). CHATGPT_IMAGE_DIR로 덮어쓸 수 있다.
+IMAGE_DIR = Path(
+    os.environ.get("CHATGPT_IMAGE_DIR", str(Path.home() / "chatgpt-images"))
+)
 
 
 def _ts():
@@ -223,6 +240,30 @@ def _generate_one(page, prompt: str, raw: bool, timeout_s: int, effort: str | No
     return _download(page, src)
 
 
+def _model_label(args):
+    """업로드 메타에 남길 모델명. codex는 실제 서버 모델(gpt-image-2-codex) 기준."""
+    if args.backend == "codex":
+        return args.image_model or "gpt-image-2-codex"
+    return "web"
+
+
+def _maybe_notion(args, data, prompt, out_path):
+    """--notion이 켜져 있으면 생성 이미지를 Notion 갤러리 DB에 업로드(실패는 소프트)."""
+    if not getattr(args, "notion", False):
+        return
+    try:
+        import notion_upload
+        url = notion_upload.upload_image(
+            data, filename=out_path.name, prompt=prompt,
+            model=_model_label(args), database_id=args.notion_db,
+            content_type=notion_upload.mime_for(out_path.name),
+            title=(args.notion_title or None),
+        )
+        print(f"    ↳ Notion 업로드: {url}")
+    except Exception as e:
+        print(f"    ↳ [notion 실패] {e}", file=sys.stderr)
+
+
 def cmd_gen(args):
     out = Path(args.out) if args.out else IMAGE_DIR / f"gen-{_ts()}.{args.format}"
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -230,9 +271,10 @@ def cmd_gen(args):
         data = codex_backend.generate_image(
             args.prompt, size=args.size, output_format=args.format,
             effort=EFFORT_MAP.get(args.effort, "high"), quality=args.quality,
-            timeout=args.timeout)
+            timeout=args.timeout, image_model=args.image_model)
         out.write_bytes(data)
         print("[OK]", out, f"({len(data)} bytes) [codex]")
+        _maybe_notion(args, data, args.prompt, out)
         return
 
     with sync_playwright() as p:
@@ -243,6 +285,7 @@ def cmd_gen(args):
             data = _generate_one(page, args.prompt, args.raw, args.timeout, args.effort)
             out.write_bytes(data)
             print("[OK]", out, f"({len(data)} bytes) [web]")
+            _maybe_notion(args, data, args.prompt, out)
         finally:
             ctx.close()
 
@@ -263,9 +306,11 @@ def cmd_batch(args):
         def _gen_one(idx, prompt):
             data = codex_backend.generate_image(
                 prompt, size=args.size, output_format=args.format,
-                effort=eff, quality=args.quality, timeout=args.timeout)
+                effort=eff, quality=args.quality, timeout=args.timeout,
+                image_model=args.image_model)
             fp = outdir / f"{idx:03d}.{args.format}"
             fp.write_bytes(data)
+            _maybe_notion(args, data, prompt, fp)
             return idx, fp, len(data), prompt
 
         if args.parallel > 1:
@@ -304,6 +349,7 @@ def cmd_batch(args):
                     fp = outdir / f"{i:03d}.png"
                     fp.write_bytes(data)
                     print(f"[OK] {i}/{len(prompts)} {fp} — {prompt[:40]}")
+                    _maybe_notion(args, data, prompt, fp)
                 except Exception as e:
                     print(f"[FAIL] {i}/{len(prompts)} — {e}", file=sys.stderr)
                 if i < len(prompts):
@@ -335,6 +381,12 @@ def main():
     g.add_argument("--headless", action="store_true", help="(web) 완전 headless(Cloudflare 막힘, 비권장)")
     g.add_argument("--hidden", action="store_true", help="(web) 창을 화면 밖으로(안 보임+통과)")
     g.add_argument("--effort", default="높음", help="추론 수준 즉시/중간/높음(기본=최대) 또는 none")
+    g.add_argument("--image-model", default=None,
+                   help="codex: 이미지 모델 명시(예 gpt-image-2). 미지정 시 서버 기본(gpt-image-2-codex)")
+    g.add_argument("--notion", action="store_true",
+                   help="생성 후 Notion 갤러리 DB에 업로드(NOTION_TOKEN 필요)")
+    g.add_argument("--notion-db", default=None, help="업로드 대상 Notion DB id(기본: notion_upload의 DB)")
+    g.add_argument("--notion-title", default=None, help="Notion 행 제목(기본: 프롬프트 앞부분)")
     g.add_argument("--timeout", type=int, default=240, help="생성 대기 최대초")
     g.set_defaults(func=cmd_gen)
 
@@ -351,6 +403,12 @@ def main():
     b.add_argument("--headless", action="store_true", help="(web) 완전 headless(비권장)")
     b.add_argument("--hidden", action="store_true", help="(web) 창을 화면 밖으로(안 보임+통과)")
     b.add_argument("--effort", default="높음", help="추론 수준 즉시/중간/높음(기본=최대) 또는 none")
+    b.add_argument("--image-model", default=None,
+                   help="codex: 이미지 모델 명시(예 gpt-image-2). 미지정 시 서버 기본(gpt-image-2-codex)")
+    b.add_argument("--notion", action="store_true",
+                   help="생성 후 각 이미지를 Notion 갤러리 DB에 업로드(NOTION_TOKEN 필요)")
+    b.add_argument("--notion-db", default=None, help="업로드 대상 Notion DB id(기본: notion_upload의 DB)")
+    b.add_argument("--notion-title", default=None, help="Notion 행 제목(기본: 프롬프트 앞부분)")
     b.add_argument("--parallel", type=int, default=1, help="codex: 동시 생성 수(권장 ≤4)")
     b.add_argument("--timeout", type=int, default=240)
     b.add_argument("--min-delay", type=float, default=20.0, help="배치 간 최소 대기초(순차 모드)")
